@@ -133,6 +133,7 @@ function POS({ me, branches, notify }) {
   const [products, setProducts] = useState([]);
   const [cart, setCart] = useState([]);
   const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState('All');
   const [discount, setDiscount] = useState(0);
   const [discountType, setDiscountType] = useState('amount');
   const [taxRate, setTaxRate] = useState(window.__settings.defaultTaxRate);
@@ -186,7 +187,11 @@ function POS({ me, branches, notify }) {
     } catch (e) { notify(e.message, 'error'); } finally { setBusy(false); }
   };
 
-  const filtered = products.filter(p => p.name.toLowerCase().includes(search.toLowerCase()) || p.category.toLowerCase().includes(search.toLowerCase()));
+  const allTypes = ['All', ...[...new Set(products.map(p => p.category))].sort()];
+  const filtered = products.filter(p =>
+    (typeFilter === 'All' || p.category === typeFilter) &&
+    (p.name.toLowerCase().includes(search.toLowerCase()) || p.category.toLowerCase().includes(search.toLowerCase()))
+  );
   const cats = [...new Set(filtered.map(p => p.category))];
 
   return <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -196,6 +201,11 @@ function POS({ me, branches, notify }) {
           {branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
         </select>}
         <input className={inputCls + ' flex-1 min-w-[200px]'} placeholder="Search items…" value={search} onChange={e => setSearch(e.target.value)} />
+      </div>
+      <div className="flex gap-2 mb-4 flex-wrap">
+        {allTypes.map(t => <button key={t} onClick={() => setTypeFilter(t)}
+          className={`px-3 py-1 rounded-full text-sm font-medium transition ${typeFilter === t ? 'bg-amber-600 text-white' : 'bg-white text-stone-600 border border-stone-200 hover:border-amber-400'}`}>
+          {t}</button>)}
       </div>
       {cats.map(cat => <div key={cat} className="mb-4">
         <div className="text-xs font-bold uppercase text-stone-400 mb-2">{cat}</div>
@@ -213,7 +223,7 @@ function POS({ me, branches, notify }) {
           })}
         </div>
       </div>)}
-      {filtered.length === 0 && <div className="text-stone-400 text-center py-10">No products. Add some from the Products tab.</div>}
+      {filtered.length === 0 && <div className="text-stone-400 text-center py-10">{products.length === 0 ? 'No products. Add some from the Products tab.' : 'No items match this filter.'}</div>}
     </div>
 
     {/* Cart */}
