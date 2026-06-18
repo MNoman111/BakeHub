@@ -79,13 +79,23 @@ Optional: `npm run seed` connects and confirms the demo data exists.
 
 ## Demo logins
 
-| Username   | Password     | Role      | Branch          |
-|------------|--------------|-----------|-----------------|
-| `admin`    | `admin123`   | Admin     | All branches    |
-| `manager1` | `manager123` | Manager   | Gulberg Branch  |
-| `cashier1` | `cashier123` | Cashier   | Gulberg Branch  |
-| `manager2` | `manager123` | Manager   | DHA Branch      |
-| `cashier2` | `cashier123` | Cashier   | DHA Branch      |
+The app seeds **12 branches**. Each branch has one manager and one cashier, numbered to match the branch:
+
+| Username | Password | Role | Branch |
+|---|---|---|---|
+| `admin` | `admin123` | Admin | All branches |
+| `manager1` … `manager12` | `manager123` | Manager | Branch 1 … 12 |
+| `cashier1` … `cashier12` | `cashier123` | Cashier | Branch 1 … 12 |
+
+Branches: 1 Gulberg, 2 DHA, 3 Johar Town, 4 Model Town, 5 Bahria Town, 6 Faisal Town, 7 Iqbal Town, 8 Garden Town, 9 Cantt, 10 Wapda Town, 11 Valencia Town, 12 Township. So `manager3` runs Johar Town, `cashier9` works at Cantt, and so on.
+
+### Already deployed with fewer branches?
+
+The auto-seed only runs on a brand-new database, so an existing deployment won't gain the new branches automatically. Top it up safely (existing data is untouched — only missing branches/staff/products are added):
+
+```bash
+MONGODB_URI="your-atlas-connection-string" npm run add-branches
+```
 
 ---
 

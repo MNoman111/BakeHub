@@ -116,11 +116,14 @@ const assert = (c, m) => { if (!c) { console.error('FAIL:', m); process.exitCode
 
   // ---- combined stock overview (admin only) ----
   r = await call('GET', '/reports/stock-overview');
-  assert(r.status === 200 && r.data.totals.branchCount === 2, 'stock overview: 2 branches');
+  assert(r.status === 200 && r.data.totals.branchCount === 12, 'stock overview: 12 branches (' + r.data.totals.branchCount + ')');
   const cakeRow = r.data.items.find(i => i.name.includes('Chocolate Cake'));
-  // Branch 1 cake stock now 32 (15 -2 +20 -1), branch 2 still 15 => combined 47
-  assert(cakeRow && cakeRow.totalStock === 47, 'stock overview: cake combined stock 47 (' + (cakeRow && cakeRow.totalStock) + ')');
-  assert(Object.keys(cakeRow.perBranch).length === 2, 'stock overview: per-branch breakdown present');
+  assert(Object.keys(cakeRow.perBranch).length === 12, 'stock overview: per-branch breakdown for all 12');
+  // Branch 1 (id 1) cake: 15 base -2 +20 -1 = 32 after the test's ops.
+  assert(cakeRow.perBranch[1] === 32, 'stock overview: branch-1 cake stock 32 (' + cakeRow.perBranch[1] + ')');
+  // Combined total must equal the sum of the per-branch numbers.
+  const sum = Object.values(cakeRow.perBranch).reduce((a, b) => a + b, 0);
+  assert(cakeRow.totalStock === sum, 'stock overview: combined total matches per-branch sum (' + cakeRow.totalStock + '=' + sum + ')');
   const r2 = await call('GET', '/reports/stock-overview', null, etok);
   assert(r2.status === 403, 'stock overview: cashier blocked');
 

@@ -6,7 +6,8 @@
   "type": "commonjs",
   "scripts": {
     "dev": "node api/index.js",
-    "seed": "node scripts/setup-db.js"
+    "seed": "node scripts/setup-db.js",
+    "add-branches": "node scripts/add-branches.js"
   },
   "dependencies": {
     "@upstash/redis": "^1.34.0",
