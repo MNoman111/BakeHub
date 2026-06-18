@@ -228,7 +228,7 @@ function POS({ me, branches, notify }) {
     </div>
 
     {/* Cart */}
-    <Card className="p-4 h-fit sticky top-4">
+    <Card className="p-4 h-fit lg:sticky lg:top-4">
       <h3 className="font-bold mb-3 flex items-center gap-2">🛒 Current Sale</h3>
       <div className="space-y-2 mb-3 max-h-72 overflow-auto">
         {cart.length === 0 && <div className="text-stone-400 text-sm text-center py-6">Tap items to add them</div>}
@@ -376,7 +376,7 @@ function Receipts({ me, branches, notify }) {
       </select></Field>}
       <Btn onClick={load}>Apply Filter</Btn>
     </div>
-    <Card className="overflow-hidden">
+    <Card className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead className="bg-amber-50 text-stone-500 text-left text-xs uppercase">
           <tr><th className="p-3">Receipt</th><th className="p-3">Date</th>{isAdmin && <th className="p-3">Branch</th>}<th className="p-3">Cashier</th><th className="p-3">Items</th><th className="p-3 text-right">Total</th><th className="p-3"></th></tr>
@@ -504,7 +504,7 @@ function InventoryReport({ me, branches, notify }) {
     </Card>}
 
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-      <Card className="overflow-hidden"><div className="p-3 font-bold text-sm border-b border-stone-100">Current Stock Levels</div>
+      <Card className="overflow-x-auto"><div className="p-3 font-bold text-sm border-b border-stone-100">Current Stock Levels</div>
         <table className="w-full text-sm">
           <thead className="bg-amber-50 text-stone-400 text-xs uppercase text-left"><tr><th className="p-2">Item</th>{isAdmin && <th className="p-2">Branch</th>}<th className="p-2 text-right">Stock</th><th className="p-2 text-right">Value</th></tr></thead>
           <tbody>{data.current.map(c => <tr key={c.id} className={`border-t border-stone-100 ${c.low ? 'bg-red-50/40' : ''}`}>
@@ -514,7 +514,7 @@ function InventoryReport({ me, branches, notify }) {
           </tr>)}</tbody>
         </table>
       </Card>
-      <Card className="overflow-hidden"><div className="p-3 font-bold text-sm border-b border-stone-100">Stock Movements ({from} → {to})</div>
+      <Card className="overflow-x-auto"><div className="p-3 font-bold text-sm border-b border-stone-100">Stock Movements ({from} → {to})</div>
         <div className="max-h-96 overflow-auto">
         <table className="w-full text-sm">
           <thead className="bg-amber-50 text-stone-400 text-xs uppercase text-left sticky top-0"><tr><th className="p-2">Date</th><th className="p-2">Item</th><th className="p-2">Type</th><th className="p-2 text-right">Qty</th><th className="p-2">By</th></tr></thead>
@@ -622,7 +622,7 @@ function Products({ me, branches, notify }) {
       <div className="flex-1"></div>
       <Btn onClick={() => setModal({ mode: 'add', product: {} })}>+ New Product</Btn>
     </div>
-    <Card className="overflow-hidden">
+    <Card className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead className="bg-amber-50 text-stone-400 text-xs uppercase text-left">
           <tr><th className="p-3">Item</th><th className="p-3">Category</th><th className="p-3 text-right">Price</th><th className="p-3 text-right">Stock</th><th className="p-3 text-right">Reorder At</th><th className="p-3 text-right">Actions</th></tr>
@@ -698,7 +698,7 @@ function Users({ me, branches, notify }) {
       <p className="text-sm text-stone-500">{isAdmin ? 'All managers and cashiers across branches.' : 'Cashiers in your branch.'}</p>
       <Btn onClick={() => setModal({})}>+ Add {isAdmin ? 'User' : 'Cashier'}</Btn>
     </div>
-    <Card className="overflow-hidden">
+    <Card className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead className="bg-amber-50 text-stone-400 text-xs uppercase text-left">
           <tr><th className="p-3">Name</th><th className="p-3">Username</th><th className="p-3">Role</th><th className="p-3">Branch</th><th className="p-3">Status</th><th className="p-3 text-right">Actions</th></tr>
@@ -884,7 +884,9 @@ function App() {
   const [tab, setTab] = useState('pos');
   const [toast, setToast] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [navOpen, setNavOpen] = useState(false);
   const notify = (msg, type) => setToast({ msg, type });
+  const go = (key) => { setTab(key); setNavOpen(false); };
 
   const boot = async (user) => {
     const meRes = await API.get('/me');
@@ -908,16 +910,29 @@ function App() {
   const tabs = Object.entries(NAV).filter(([, v]) => v.roles.includes(me.role));
   const common = { me, branches, notify };
 
-  return <div className="min-h-screen flex">
-    {/* Sidebar */}
-    <aside className="w-56 bg-white border-r border-stone-200 flex flex-col fixed h-full">
-      <div className="p-4 border-b border-stone-100">
-        <div className="font-bold text-amber-800 text-lg leading-tight">🧁 BakeHub</div>
-        <div className="text-xs text-stone-500 font-medium mt-0.5">{window.__settings.storeName}</div>
-        <div className="text-xs text-stone-400 mt-1">{ROLE_LABEL[me.role]}{branch ? ' · ' + branch.name : ''}</div>
+  return <div className="min-h-screen">
+    {/* Mobile top bar */}
+    <header className="lg:hidden fixed top-0 inset-x-0 z-30 h-14 bg-white border-b border-stone-200 flex items-center gap-3 px-4">
+      <button onClick={() => setNavOpen(true)} aria-label="Open menu" className="text-2xl leading-none text-stone-700">☰</button>
+      <div className="font-bold text-amber-800">🧁 BakeHub</div>
+      <div className="ml-auto text-sm font-medium text-stone-500 truncate">{NAV[tab].icon} {NAV[tab].label}</div>
+    </header>
+
+    {/* Drawer overlay (mobile only) */}
+    {navOpen && <div className="lg:hidden fixed inset-0 bg-black/40 z-40" onClick={() => setNavOpen(false)}></div>}
+
+    {/* Sidebar — static on desktop, slide-in drawer on mobile */}
+    <aside className={`fixed top-0 left-0 z-50 h-full w-60 bg-white border-r border-stone-200 flex flex-col transform transition-transform duration-200 lg:translate-x-0 ${navOpen ? 'translate-x-0' : '-translate-x-full'}`}>
+      <div className="p-4 border-b border-stone-100 flex items-start">
+        <div className="flex-1">
+          <div className="font-bold text-amber-800 text-lg leading-tight">🧁 BakeHub</div>
+          <div className="text-xs text-stone-500 font-medium mt-0.5">{window.__settings.storeName}</div>
+          <div className="text-xs text-stone-400 mt-1">{ROLE_LABEL[me.role]}{branch ? ' · ' + branch.name : ''}</div>
+        </div>
+        <button onClick={() => setNavOpen(false)} aria-label="Close menu" className="lg:hidden text-2xl leading-none text-stone-400">&times;</button>
       </div>
       <nav className="flex-1 p-2 overflow-auto">
-        {tabs.map(([key, v]) => <button key={key} onClick={() => setTab(key)}
+        {tabs.map(([key, v]) => <button key={key} onClick={() => go(key)}
           className={`w-full text-left px-3 py-2 rounded-lg text-sm mb-1 flex items-center gap-2 ${tab === key ? 'bg-amber-600 text-white' : 'hover:bg-amber-50 text-stone-600'}`}>
           <span>{v.icon}</span>{v.label}</button>)}
       </nav>
@@ -927,8 +942,8 @@ function App() {
       </div>
     </aside>
 
-    <main className="flex-1 ml-56 p-6">
-      <h1 className="text-2xl font-bold mb-4 text-stone-700">{NAV[tab].icon} {NAV[tab].label}</h1>
+    <main className="lg:ml-60 pt-14 lg:pt-0 p-4 lg:p-6">
+      <h1 className="hidden lg:block text-2xl font-bold mb-4 text-stone-700">{NAV[tab].icon} {NAV[tab].label}</h1>
       {tab === 'pos' && <POS {...common} />}
       {tab === 'receipts' && <Receipts {...common} />}
       {tab === 'sales' && <SalesReport {...common} />}

@@ -19,6 +19,11 @@
       #print-area, #print-area * { visibility: visible; }
       #print-area { position: absolute; left: 0; top: 0; width: 100%; }
     }
+    /* On small screens, let wide tables scroll horizontally inside their scroll containers */
+    @media (max-width: 1023px) {
+      .overflow-x-auto > table, .overflow-x-auto table, .overflow-auto table { min-width: 600px; }
+    }
+    .overflow-x-auto, .overflow-auto { -webkit-overflow-scrolling: touch; }
   </style>
 </head>
 <body class="bg-amber-50 text-stone-800">

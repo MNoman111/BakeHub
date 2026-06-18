@@ -4,7 +4,7 @@
 //
 // Usage (with your Atlas connection string available):
 //   MONGODB_URI="mongodb+srv://..." npm run add-branches
-require('dotenv').config?.({ path: '.env.local' });
+require('../lib/load-env');
 const { getDb, ensureAllBranches } = require('../lib/mongo');
 
 (async () => {
