@@ -114,6 +114,16 @@ const assert = (c, m) => { if (!c) { console.error('FAIL:', m); process.exitCode
   r = await call('DELETE', '/products/' + cake.id);
   assert(r.status === 409, 'cannot delete a product with sales history');
 
+  // ---- combined stock overview (admin only) ----
+  r = await call('GET', '/reports/stock-overview');
+  assert(r.status === 200 && r.data.totals.branchCount === 2, 'stock overview: 2 branches');
+  const cakeRow = r.data.items.find(i => i.name.includes('Chocolate Cake'));
+  // Branch 1 cake stock now 32 (15 -2 +20 -1), branch 2 still 15 => combined 47
+  assert(cakeRow && cakeRow.totalStock === 47, 'stock overview: cake combined stock 47 (' + (cakeRow && cakeRow.totalStock) + ')');
+  assert(Object.keys(cakeRow.perBranch).length === 2, 'stock overview: per-branch breakdown present');
+  const r2 = await call('GET', '/reports/stock-overview', null, etok);
+  assert(r2.status === 403, 'stock overview: cashier blocked');
+
   const td = new Date().toISOString().slice(0, 10);
   r = await call('GET', `/reports/zreport?branchId=1&date=${td}`);
   assert(r.data.transactions === 2 && r.data.netSales === 3528, 'agg z-report: 2 txns, net 3528');

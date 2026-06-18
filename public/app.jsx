@@ -799,12 +799,77 @@ function Settings({ notify, onSaved }) {
   </Card>;
 }
 
+// ================= STOCK OVERVIEW (all branches combined) =================
+function StockOverview({ notify }) {
+  const [data, setData] = useState(null);
+  const [search, setSearch] = useState('');
+  const [lowOnly, setLowOnly] = useState(false);
+  const load = () => API.get('/reports/stock-overview').then(setData).catch(e => notify(e.message, 'error'));
+  useEffect(() => { load(); }, []);
+  if (!data) return <div className="text-stone-400">Loading…</div>;
+  const t = data.totals;
+  const rows = data.items.filter(i =>
+    (!lowOnly || i.low) &&
+    (i.name.toLowerCase().includes(search.toLowerCase()) || i.category.toLowerCase().includes(search.toLowerCase()))
+  );
+
+  return <div>
+    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 mb-4">
+      <Stat label="Distinct Items" value={t.totalProducts} />
+      <Stat label="Total Units (all branches)" value={t.totalUnits} color="text-emerald-600" />
+      <Stat label="Total Inventory Value" value={money(t.inventoryValue)} color="text-emerald-600" />
+      <Stat label="Branches" value={t.branchCount} />
+      <Stat label="Low Stock Items" value={t.lowStockCount} color="text-red-500" />
+    </div>
+
+    <div className="flex gap-2 items-center mb-3 flex-wrap">
+      <input className={inputCls + ' max-w-xs'} placeholder="Search items…" value={search} onChange={e => setSearch(e.target.value)} />
+      <label className="flex items-center gap-2 text-sm text-stone-600"><input type="checkbox" checked={lowOnly} onChange={e => setLowOnly(e.target.checked)} /> Low stock only</label>
+      <div className="flex-1"></div>
+      <Btn variant="ghost" onClick={load}>Refresh</Btn>
+    </div>
+
+    <Card className="overflow-auto">
+      <table className="w-full text-sm">
+        <thead className="bg-amber-50 text-stone-400 text-xs uppercase text-left">
+          <tr>
+            <th className="p-3">Item</th>
+            <th className="p-3">Category</th>
+            {data.branches.map(b => <th key={b.id} className="p-3 text-right">{b.name}</th>)}
+            <th className="p-3 text-right">Total Stock</th>
+            <th className="p-3 text-right">Value</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(i => <tr key={i.name} className={`border-t border-stone-100 ${i.low ? 'bg-red-50/40' : ''}`}>
+            <td className="p-3 font-medium">{i.name}{i.low && <span className="ml-2 text-xs text-red-500">low</span>}</td>
+            <td className="p-3 text-stone-500">{i.category}</td>
+            {data.branches.map(b => <td key={b.id} className="p-3 text-right text-stone-600">{i.perBranch[b.id] != null ? i.perBranch[b.id] : '—'}</td>)}
+            <td className="p-3 text-right font-bold text-amber-800">{i.totalStock}</td>
+            <td className="p-3 text-right">{money(i.totalValue)}</td>
+          </tr>)}
+          {rows.length === 0 && <tr><td colSpan={data.branches.length + 4} className="p-8 text-center text-stone-400">No items match.</td></tr>}
+        </tbody>
+        {rows.length > 0 && <tfoot>
+          <tr className="border-t-2 border-stone-200 bg-amber-50/60 font-bold">
+            <td className="p-3" colSpan="2">Total</td>
+            {data.branches.map(b => <td key={b.id} className="p-3 text-right">{rows.reduce((s, i) => s + (i.perBranch[b.id] || 0), 0)}</td>)}
+            <td className="p-3 text-right text-amber-800">{rows.reduce((s, i) => s + i.totalStock, 0)}</td>
+            <td className="p-3 text-right">{money(rows.reduce((s, i) => s + i.totalValue, 0))}</td>
+          </tr>
+        </tfoot>}
+      </table>
+    </Card>
+  </div>;
+}
+
 // ================= APP SHELL =================
 const NAV = {
   pos: { label: 'Sell', icon: '🛒', roles: ['admin', 'manager', 'employee'] },
   receipts: { label: 'Receipts', icon: '🧾', roles: ['admin', 'manager', 'employee'] },
   sales: { label: 'Sales Report', icon: '📈', roles: ['admin', 'manager', 'employee'] },
   inventory: { label: 'Inventory', icon: '📦', roles: ['admin', 'manager', 'employee'] },
+  stockoverview: { label: 'Stock Overview', icon: '🏬', roles: ['admin'] },
   zreport: { label: 'Z-Report', icon: '🧮', roles: ['admin', 'manager'] },
   products: { label: 'Products & Stock', icon: '🍞', roles: ['admin', 'manager'] },
   users: { label: 'Users', icon: '👥', roles: ['admin', 'manager'] },
@@ -868,6 +933,7 @@ function App() {
       {tab === 'receipts' && <Receipts {...common} />}
       {tab === 'sales' && <SalesReport {...common} />}
       {tab === 'inventory' && <InventoryReport {...common} />}
+      {tab === 'stockoverview' && <StockOverview {...common} />}
       {tab === 'zreport' && <ZReport {...common} />}
       {tab === 'products' && <Products {...common} />}
       {tab === 'users' && <Users {...common} />}

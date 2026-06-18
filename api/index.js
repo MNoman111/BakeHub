@@ -480,6 +480,34 @@ app.get('/api/reports/zreport', auth, route(async (req, res) => {
   send(res, result);
 }));
 
+// Combined stock across ALL branches (admin only). Products are a small collection,
+// so this groups in Node by item name and reports a per-branch breakdown + totals.
+app.get('/api/reports/stock-overview', auth, requireRole('admin'), route(async (req, res) => {
+  const { products, branches } = await cols();
+  const result = await withCache('stockoverview', 30, async () => {
+    const [prods, branchList] = await Promise.all([products.find({}).toArray(), branches.find({}).toArray()]);
+    const map = {};
+    for (const p of prods) {
+      if (!map[p.name]) map[p.name] = { name: p.name, category: p.category, totalStock: 0, totalValue: 0, low: false, perBranch: {} };
+      const m = map[p.name];
+      m.totalStock += p.stock;
+      m.totalValue += p.stock * p.price;
+      m.perBranch[p.branchId] = (m.perBranch[p.branchId] || 0) + p.stock;
+      if (p.stock <= p.lowStockThreshold) m.low = true;
+    }
+    const items = Object.values(map).sort((a, b) => (a.name < b.name ? -1 : 1)).map(m => ({ ...m, totalValue: round2(m.totalValue) }));
+    const totals = {
+      totalProducts: items.length,
+      totalUnits: items.reduce((s, i) => s + i.totalStock, 0),
+      inventoryValue: round2(items.reduce((s, i) => s + i.totalValue, 0)),
+      lowStockCount: items.filter(i => i.low).length,
+      branchCount: branchList.length
+    };
+    return { items, branches: branchList.map(b => ({ id: b.id, name: b.name })), totals };
+  });
+  send(res, result);
+}));
+
 // SPA fallback for any non-API GET
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
 
