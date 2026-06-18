@@ -101,6 +101,19 @@ const assert = (c, m) => { if (!c) { console.error('FAIL:', m); process.exitCode
   assert(r.data.lowStock.some(l => l.name.includes('Cookie')), 'agg inventory: cookie low stock');
   assert(r.data.movements.length >= 3, 'agg inventory: movement ledger populated');
 
+  // ---- delete product ----
+  // A brand-new product with no sales can be hard-deleted.
+  r = await call('POST', '/products', { name: 'Oops Item', category: 'Test', price: 10, stock: 5, branchId: 1 });
+  assert(r.status === 201, 'create throwaway product');
+  const oopsId = r.data.id;
+  r = await call('DELETE', '/products/' + oopsId);
+  assert(r.status === 200 && r.data.ok, 'delete unsold product');
+  r = await call('GET', '/products?branchId=1');
+  assert(!r.data.some(p => p.id === oopsId), 'deleted product is gone');
+  // A product that has been sold (the cake) cannot be deleted.
+  r = await call('DELETE', '/products/' + cake.id);
+  assert(r.status === 409, 'cannot delete a product with sales history');
+
   const td = new Date().toISOString().slice(0, 10);
   r = await call('GET', `/reports/zreport?branchId=1&date=${td}`);
   assert(r.data.transactions === 2 && r.data.netSales === 3528, 'agg z-report: 2 txns, net 3528');

@@ -15,6 +15,7 @@ const API = {
   get(u) { return this.req('GET', u); },
   post(u, b) { return this.req('POST', u, b); },
   put(u, b) { return this.req('PUT', u, b); },
+  del(u) { return this.req('DELETE', u); },
 };
 
 // ---------------- helpers ----------------
@@ -607,6 +608,11 @@ function Products({ me, branches, notify }) {
     try { await API.post('/stock', { productId: stockModal.id, qty: Number(qty), note }); setStockModal(null); load(); notify('Stock updated'); }
     catch (e) { notify(e.message, 'error'); }
   };
+  const remove = async (p) => {
+    if (!window.confirm(`Delete "${p.name}"? This permanently removes the item. (Items that have already been sold can't be deleted — deactivate them instead.)`)) return;
+    try { await API.del('/products/' + p.id); load(); notify('Item deleted'); }
+    catch (e) { notify(e.message, 'error'); }
+  };
 
   return <div>
     <div className="flex gap-2 items-center mb-4 flex-wrap">
@@ -630,7 +636,8 @@ function Products({ me, branches, notify }) {
             <td className="p-3 text-right text-stone-400">{p.lowStockThreshold}</td>
             <td className="p-3 text-right whitespace-nowrap">
               <Btn variant="green" className="mr-1 !px-2 !py-1" onClick={() => setStockModal(p)}>+ Stock</Btn>
-              <Btn variant="soft" className="!px-2 !py-1" onClick={() => setModal({ mode: 'edit', product: p })}>Edit</Btn>
+              <Btn variant="soft" className="mr-1 !px-2 !py-1" onClick={() => setModal({ mode: 'edit', product: p })}>Edit</Btn>
+              <Btn variant="danger" className="!px-2 !py-1" onClick={() => remove(p)}>Delete</Btn>
             </td>
           </tr>)}
           {products.length === 0 && <tr><td colSpan="6" className="p-8 text-center text-stone-400">No products yet.</td></tr>}

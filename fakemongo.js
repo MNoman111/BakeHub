@@ -29,7 +29,12 @@ function evalExpr(doc, expr) {
 
 function matches(doc, query) {
   for (const [key, cond] of Object.entries(query)) {
-    const val = doc[key];
+    const val = key.includes('.') ? resolvePath(doc, key) : doc[key];
+    // Mongo matches a scalar against array fields by membership (e.g. items.productId).
+    if (Array.isArray(val) && (cond === null || typeof cond !== 'object')) {
+      if (!val.includes(cond)) return false;
+      continue;
+    }
     if (cond && typeof cond === 'object' && !Array.isArray(cond)) {
       if ('$regex' in cond) {
         const re = new RegExp(cond.$regex, (cond.$options || '').includes('i') ? 'i' : '');
@@ -110,6 +115,8 @@ class Collection {
     return { acknowledged: true, matchedCount: doc ? 1 : 0 };
   }
   async findOneAndUpdate(filter, update) { const doc = this.arr.find(x => matches(x, filter)); if (!doc) return null; applyUpdate(doc, update); return { ...doc }; }
+  async deleteOne(filter) { const i = this.arr.findIndex(x => matches(x, filter)); if (i >= 0) { this.arr.splice(i, 1); return { deletedCount: 1 }; } return { deletedCount: 0 }; }
+  async deleteMany(filter) { const before = this.arr.length; store[this.name] = this.arr.filter(x => !matches(x, filter)); return { deletedCount: before - store[this.name].length }; }
   async createIndex() { return 'ok'; }
 }
 

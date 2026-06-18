@@ -248,6 +248,20 @@ app.put('/api/products/:id', auth, requireRole('admin', 'manager'), route(async 
   res.json(publicUser(await products.findOne({ id: product.id })));
 }));
 
+// Delete a product (admin & manager). Blocked if it already has sales history,
+// since past receipts/reports reference it — those should be deactivated instead.
+app.delete('/api/products/:id', auth, requireRole('admin', 'manager'), route(async (req, res) => {
+  const { products, sales, movements } = await cols();
+  const product = await products.findOne({ id: Number(req.params.id) });
+  if (!product) return res.status(404).json({ error: 'Product not found' });
+  if (!canAccessBranch(req, product.branchId)) return res.status(403).json({ error: 'Cannot delete products in another branch' });
+  const sold = await sales.countDocuments({ 'items.productId': product.id });
+  if (sold > 0) return res.status(409).json({ error: 'This item already has sales history, so it can\'t be deleted. Mark it inactive instead (Edit → uncheck Active).' });
+  await products.deleteOne({ id: product.id });
+  await movements.deleteMany({ productId: product.id }); // clean up its stock-add records
+  res.json({ ok: true, deleted: product.id });
+}));
+
 // Add / adjust stock (managers & admin)
 app.post('/api/stock', auth, requireRole('admin', 'manager'), route(async (req, res) => {
   const { productId, qty, note } = req.body || {};
