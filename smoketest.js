@@ -132,5 +132,66 @@ const assert = (c, m) => { if (!c) { console.error('FAIL:', m); process.exitCode
   assert(r.data.transactions === 2 && r.data.netSales === 3528, 'agg z-report: 2 txns, net 3528');
   assert(r.data.byCashier && Object.keys(r.data.byCashier).length === 2, 'agg z-report: two cashiers (admin + employee)');
 
+  // ---- dashboard ----
+  r = await call('GET', '/reports/dashboard');
+  assert(r.status === 200 && typeof r.data.netSales === 'number' && Array.isArray(r.data.topItems), 'dashboard returns KPIs');
+
+  // ---- void / refund ----
+  // Use uncached endpoints: /products for stock, today's Z-report (always live) for money.
+  const cakeStock = async () => (await call('GET', '/products?branchId=1')).data.find(p => p.id === cake.id).stock;
+  const todayNet = async () => (await call('GET', `/reports/zreport?branchId=1&date=${td}`)).data.netSales;
+  const cakeBefore = await cakeStock();
+  const netBefore = await todayNet();
+  r = await call('POST', '/sales', { branchId: 1, items: [{ productId: cake.id, qty: 3 }], taxRate: 5 });
+  assert(r.status === 201 && r.data.total === 3780, 'void test: sale created (3 x 1200 +5% = 3780)');
+  const voidSaleId = r.data.id;
+  assert(await cakeStock() === cakeBefore - 3, 'void test: stock dropped by 3 after sale');
+  assert(await todayNet() === netBefore + 3780, 'void test: sale counted in z-report');
+  r = await call('POST', '/sales/' + voidSaleId + '/void', { reason: 'mistake' });
+  assert(r.status === 200 && r.data.voided === true, 'void: receipt flagged voided');
+  assert(await cakeStock() === cakeBefore, 'void: stock restored to ' + cakeBefore);
+  assert(await todayNet() === netBefore, 'void: removed from z-report (net back to ' + netBefore + ')');
+  r = await call('POST', '/sales/' + voidSaleId + '/void', {});
+  assert(r.status === 409, 'void: cannot void twice');
+  r = await call('POST', '/sales/' + voidSaleId + '/void', {}, etok);
+  assert(r.status === 403, 'void: cashier cannot void');
+
+  // ---- change own password ----
+  r = await call('PUT', '/me/password', { currentPassword: 'wrong', newPassword: 'newpass1' });
+  assert(r.status === 400, 'change password: wrong current rejected');
+  r = await call('PUT', '/me/password', { currentPassword: 'admin123', newPassword: 'short' });
+  assert(r.status === 400, 'change password: too-short rejected');
+  r = await call('PUT', '/me/password', { currentPassword: 'admin123', newPassword: 'admin1234' });
+  assert(r.status === 200, 'change password: success');
+  r = await call('POST', '/login', { username: 'admin', password: 'admin1234' }, null);
+  assert(r.status === 200 && r.data.token, 'change password: can log in with new password');
+
+  // ---- vouchers ----
+  // Seeded global voucher WELCOME10 (10% off, max Rs 500).
+  let vr = await call('POST', '/vouchers/validate', { branchId: 1, code: 'WELCOME10', subtotal: 1000 });
+  assert(vr.status === 200 && vr.data.discount === 100, 'voucher: WELCOME10 = 10% of 1000 = 100');
+  vr = await call('POST', '/vouchers/validate', { branchId: 1, code: 'WELCOME10', subtotal: 100000 });
+  assert(vr.data.discount === 500, 'voucher: percent cap applied (max 500)');
+  vr = await call('POST', '/vouchers/validate', { branchId: 1, code: 'FLAT200', subtotal: 1000 });
+  assert(vr.status === 400, 'voucher: FLAT200 blocked under min spend');
+  vr = await call('POST', '/vouchers/validate', { branchId: 1, code: 'NOPE', subtotal: 1000 });
+  assert(vr.status === 400, 'voucher: unknown code rejected');
+
+  // Create a limited voucher and exhaust it via a sale.
+  r = await call('POST', '/vouchers', { code: 'TEST5', type: 'amount', value: 500, usageLimit: 1, branchId: 1 });
+  assert(r.status === 201, 'voucher: created TEST5');
+  // sale using TEST5: cake x1 (1200) -> -500 = 700 +5% tax = 735
+  r = await call('POST', '/sales', { branchId: 1, items: [{ productId: cake.id, qty: 1 }], voucherCode: 'TEST5', taxRate: 5 });
+  assert(r.status === 201 && r.data.discount === 500 && r.data.voucherCode === 'TEST5' && r.data.total === 735, 'voucher: applied on sale (total 735)');
+  // usage limit now reached
+  r = await call('POST', '/sales', { branchId: 1, items: [{ productId: cake.id, qty: 1 }], voucherCode: 'TEST5', taxRate: 5 });
+  assert(r.status === 400, 'voucher: usage limit enforced');
+  // duplicate code rejected
+  r = await call('POST', '/vouchers', { code: 'test5', type: 'percent', value: 5 });
+  assert(r.status === 409, 'voucher: duplicate code rejected');
+  // cashier cannot manage vouchers
+  r = await call('GET', '/vouchers', null, etok);
+  assert(r.status === 403, 'voucher: cashier cannot manage vouchers');
+
   console.log('\nDONE');
 })();

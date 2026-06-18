@@ -22,8 +22,29 @@ async function cols() {
     products: db.collection('products'),
     sales: db.collection('sales'),
     movements: db.collection('stockMovements'),
+    vouchers: db.collection('vouchers'),
     settings: db.collection('settings')
   };
+}
+
+// ---------- voucher helpers ----------
+function computeVoucherDiscount(v, subtotal) {
+  let d = v.type === 'percent' ? subtotal * v.value / 100 : v.value;
+  if (v.type === 'percent' && v.maxDiscount > 0) d = Math.min(d, v.maxDiscount);
+  return Math.min(Math.max(+(+d).toFixed(2), 0), subtotal);
+}
+async function validateVoucher(db, code, branchId, subtotal) {
+  const norm = String(code || '').toUpperCase().trim();
+  if (!norm) return { error: 'Enter a voucher code' };
+  const v = await db.collection('vouchers').findOne({ code: norm });
+  if (!v || !v.active) return { error: 'Invalid or inactive voucher code' };
+  if (v.branchId && v.branchId !== Number(branchId)) return { error: 'This voucher is not valid at this branch' };
+  const today = new Date().toISOString().slice(0, 10);
+  if (v.validFrom && today < v.validFrom) return { error: 'This voucher is not active yet' };
+  if (v.validTo && today > v.validTo) return { error: 'This voucher has expired' };
+  if (v.usageLimit > 0 && v.usedCount >= v.usageLimit) return { error: 'This voucher has reached its usage limit' };
+  if (subtotal < (v.minPurchase || 0)) return { error: `Minimum purchase of ${v.minPurchase} required for this voucher` };
+  return { voucher: v, discount: computeVoucherDiscount(v, subtotal) };
 }
 
 const route = (fn) => async (req, res) => {
@@ -62,13 +83,6 @@ function canAccessBranch(req, branchId) {
   if (req.user.role === 'admin') return true;
   return req.user.branchId === Number(branchId);
 }
-function inRange(iso, from, to) {
-  const t = new Date(iso).getTime();
-  if (from && t < new Date(from + 'T00:00:00').getTime()) return false;
-  if (to && t > new Date(to + 'T23:59:59.999').getTime()) return false;
-  return true;
-}
-
 // createdAt is stored as a UTC ISO string, which sorts lexically — so a string
 // range filter on it is index-friendly and avoids loading docs into Node.
 function dateRangeFilter(from, to) {
@@ -78,9 +92,10 @@ function dateRangeFilter(from, to) {
   return Object.keys(f).length ? { createdAt: f } : {};
 }
 
-// Branch + date match used by all sales reports.
+// Branch + date match used by all sales reports. Voided sales are excluded from
+// every financial report (they're reversed transactions).
 function salesMatch(req) {
-  const m = {};
+  const m = { voided: { $ne: true } };
   if (req.user.role === 'admin') { if (req.query.branchId) m.branchId = Number(req.query.branchId); }
   else m.branchId = req.user.branchId;
   return { ...m, ...dateRangeFilter(req.query.from, req.query.to) };
@@ -281,6 +296,72 @@ app.post('/api/stock', auth, requireRole('admin', 'manager'), route(async (req, 
   res.json(publicUser(await products.findOne({ id: product.id })));
 }));
 
+// ---------- vouchers / discount codes ----------
+app.get('/api/vouchers', auth, requireRole('admin', 'manager'), route(async (req, res) => {
+  const { vouchers } = await cols();
+  let list = await vouchers.find({}).sort({ id: -1 }).toArray();
+  if (req.user.role === 'manager') list = list.filter(v => v.branchId === req.user.branchId || v.branchId == null);
+  else if (req.query.branchId) list = list.filter(v => v.branchId === Number(req.query.branchId) || v.branchId == null);
+  res.json(list.map(publicUser));
+}));
+
+app.post('/api/vouchers', auth, requireRole('admin', 'manager'), route(async (req, res) => {
+  const { code, description, type, value } = req.body || {};
+  if (!code || !type || value == null) return res.status(400).json({ error: 'Code, type and value are required' });
+  if (!['percent', 'amount'].includes(type)) return res.status(400).json({ error: 'Type must be percent or amount' });
+  const { db, vouchers, branches } = await cols();
+  const norm = String(code).toUpperCase().trim();
+  if (await vouchers.findOne({ code: norm })) return res.status(409).json({ error: 'A voucher with this code already exists' });
+  let branchId = null;
+  if (req.user.role === 'manager') branchId = req.user.branchId;
+  else if (req.body.branchId) { branchId = Number(req.body.branchId); if (!(await branches.findOne({ id: branchId }))) return res.status(400).json({ error: 'Branch does not exist' }); }
+  const v = {
+    id: await nextId(db, 'vouchers'), code: norm, description: description || '', type, value: Number(value),
+    minPurchase: Number(req.body.minPurchase) || 0, maxDiscount: Number(req.body.maxDiscount) || 0,
+    validFrom: req.body.validFrom || null, validTo: req.body.validTo || null,
+    usageLimit: Number(req.body.usageLimit) || 0, usedCount: 0, branchId, active: true, createdAt: new Date().toISOString()
+  };
+  await vouchers.insertOne(v);
+  res.status(201).json(publicUser(v));
+}));
+
+app.put('/api/vouchers/:id', auth, requireRole('admin', 'manager'), route(async (req, res) => {
+  const { vouchers, branches } = await cols();
+  const v = await vouchers.findOne({ id: Number(req.params.id) });
+  if (!v) return res.status(404).json({ error: 'Voucher not found' });
+  if (req.user.role === 'manager' && v.branchId !== req.user.branchId) return res.status(403).json({ error: 'Managers can only manage their own branch vouchers' });
+  const update = {};
+  ['description', 'active'].forEach(k => { if (k in req.body) update[k] = req.body[k]; });
+  ['value', 'minPurchase', 'maxDiscount', 'usageLimit'].forEach(k => { if (k in req.body) update[k] = Number(req.body[k]) || 0; });
+  ['validFrom', 'validTo'].forEach(k => { if (k in req.body) update[k] = req.body[k] || null; });
+  if ('type' in req.body && ['percent', 'amount'].includes(req.body.type)) update.type = req.body.type;
+  if (req.user.role === 'admin' && 'branchId' in req.body) {
+    const b = req.body.branchId ? Number(req.body.branchId) : null;
+    if (b && !(await branches.findOne({ id: b }))) return res.status(400).json({ error: 'Branch does not exist' });
+    update.branchId = b;
+  }
+  await vouchers.updateOne({ id: v.id }, { $set: update });
+  res.json(publicUser(await vouchers.findOne({ id: v.id })));
+}));
+
+app.delete('/api/vouchers/:id', auth, requireRole('admin', 'manager'), route(async (req, res) => {
+  const { vouchers } = await cols();
+  const v = await vouchers.findOne({ id: Number(req.params.id) });
+  if (!v) return res.status(404).json({ error: 'Voucher not found' });
+  if (req.user.role === 'manager' && v.branchId !== req.user.branchId) return res.status(403).json({ error: 'Cannot delete another branch\'s voucher' });
+  await vouchers.deleteOne({ id: v.id });
+  res.json({ ok: true });
+}));
+
+// Preview a voucher against a cart subtotal (used by the POS).
+app.post('/api/vouchers/validate', auth, route(async (req, res) => {
+  const branchId = req.user.role === 'admin' ? Number(req.body.branchId) : req.user.branchId;
+  const { db } = await cols();
+  const r = await validateVoucher(db, req.body && req.body.code, branchId, Number(req.body && req.body.subtotal) || 0);
+  if (r.error) return res.status(400).json({ error: r.error });
+  res.json({ code: r.voucher.code, type: r.voucher.type, value: r.voucher.value, description: r.voucher.description, discount: r.discount });
+}));
+
 // ---------- sales / receipts ----------
 app.post('/api/sales', auth, route(async (req, res) => {
   const { items, discount, discountType, taxRate, paymentMethod, amountPaid } = req.body || {};
@@ -288,7 +369,7 @@ app.post('/api/sales', auth, route(async (req, res) => {
   if (!branchId) return res.status(400).json({ error: 'Branch is required' });
   if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'Cart is empty' });
 
-  const { db, products, sales, movements, settings } = await cols();
+  const { db, products, sales, movements, vouchers, settings } = await cols();
   const lineItems = [];
   for (const it of items) {
     const product = await products.findOne({ id: Number(it.productId), branchId });
@@ -300,8 +381,16 @@ app.post('/api/sales', auth, route(async (req, res) => {
   }
 
   const subtotal = +lineItems.reduce((s, l) => s + l.lineTotal, 0).toFixed(2);
-  const dType = discountType === 'percent' ? 'percent' : 'amount';
-  let discountAmount = discount ? (dType === 'percent' ? +(subtotal * Number(discount) / 100).toFixed(2) : Number(discount)) : 0;
+  // Discount: a voucher code takes precedence over a manual discount.
+  let dType = 'amount', discountAmount = 0, voucherCode = null;
+  if (req.body.voucherCode) {
+    const vr = await validateVoucher(db, req.body.voucherCode, branchId, subtotal);
+    if (vr.error) return res.status(400).json({ error: vr.error });
+    discountAmount = vr.discount; dType = vr.voucher.type; voucherCode = vr.voucher.code;
+  } else if (discount) {
+    dType = discountType === 'percent' ? 'percent' : 'amount';
+    discountAmount = dType === 'percent' ? +(subtotal * Number(discount) / 100).toFixed(2) : Number(discount);
+  }
   discountAmount = Math.min(Math.max(discountAmount, 0), subtotal);
   const taxable = +(subtotal - discountAmount).toFixed(2);
   const s = await settings.findOne({ _id: 'app' });
@@ -321,10 +410,11 @@ app.post('/api/sales', auth, route(async (req, res) => {
 
   const sale = {
     id: saleId, receiptNo, branchId, userId: req.user.id, cashierName: req.user.name,
-    items: lineItems, subtotal, discount: discountAmount, discountType: dType,
+    items: lineItems, subtotal, discount: discountAmount, discountType: dType, voucherCode,
     taxRate: rate, tax, total, paymentMethod: paymentMethod || 'Cash', amountPaid: paid, change, createdAt: ts
   };
   await sales.insertOne(sale);
+  if (voucherCode) await vouchers.updateOne({ code: voucherCode }, { $inc: { usedCount: 1 } });
   res.status(201).json(publicUser(sale));
 }));
 
@@ -346,6 +436,32 @@ app.get('/api/sales/:id', auth, route(async (req, res) => {
   if (!sale) return res.status(404).json({ error: 'Receipt not found' });
   if (!canAccessBranch(req, sale.branchId)) return res.status(403).json({ error: 'Not allowed to view this receipt' });
   res.json(publicUser(sale));
+}));
+
+// Void / refund a sale (admin & manager). Restores stock and removes it from reports.
+app.post('/api/sales/:id/void', auth, requireRole('admin', 'manager'), route(async (req, res) => {
+  const { db, sales, products, movements } = await cols();
+  const sale = await sales.findOne({ id: Number(req.params.id) });
+  if (!sale) return res.status(404).json({ error: 'Receipt not found' });
+  if (!canAccessBranch(req, sale.branchId)) return res.status(403).json({ error: 'Cannot void a receipt from another branch' });
+  if (sale.voided) return res.status(409).json({ error: 'This receipt has already been voided' });
+  const ts = new Date().toISOString();
+  for (const it of sale.items) {
+    await products.updateOne({ id: it.productId }, { $inc: { stock: it.qty } });
+    await movements.insertOne({ id: await nextId(db, 'stockMovements'), branchId: sale.branchId, productId: it.productId, type: 'void', qty: it.qty, byUserId: req.user.id, note: 'Void ' + sale.receiptNo, createdAt: ts });
+  }
+  await sales.updateOne({ id: sale.id }, { $set: { voided: true, voidedAt: ts, voidedBy: req.user.name, voidReason: (req.body && req.body.reason) || '' } });
+  res.json(publicUser(await sales.findOne({ id: sale.id })));
+}));
+
+// Change your own password (any logged-in user).
+app.put('/api/me/password', auth, route(async (req, res) => {
+  const { currentPassword, newPassword } = req.body || {};
+  if (!newPassword || String(newPassword).length < 6) return res.status(400).json({ error: 'New password must be at least 6 characters' });
+  if (!bcrypt.compareSync(String(currentPassword || ''), req.user.passwordHash)) return res.status(400).json({ error: 'Current password is incorrect' });
+  const { users } = await cols();
+  await users.updateOne({ id: req.user.id }, { $set: { passwordHash: bcrypt.hashSync(String(newPassword), 8) } });
+  res.json({ ok: true });
 }));
 
 // ---------- reports ----------
@@ -450,7 +566,7 @@ app.get('/api/reports/zreport', auth, route(async (req, res) => {
   const { sales } = await cols();
   const date = req.query.date || new Date().toISOString().slice(0, 10);
   const branchId = req.user.role === 'admin' ? (req.query.branchId ? Number(req.query.branchId) : null) : req.user.branchId;
-  const match = { ...(branchId ? { branchId } : {}), ...dateRangeFilter(date, date) };
+  const match = { voided: { $ne: true }, ...(branchId ? { branchId } : {}), ...dateRangeFilter(date, date) };
   const key = `z:${branchId || 'all'}:${date}`;
   const isPast = date < new Date().toISOString().slice(0, 10);
   const compute = async () => {
@@ -477,6 +593,32 @@ app.get('/api/reports/zreport', auth, route(async (req, res) => {
   // Today's Z-report is the cash close and must be exact, so it is always live.
   // Past days are immutable, so they are cached for a long time.
   const result = isPast ? await withCache(key, 86400, compute) : { value: await compute(), cached: false };
+  send(res, result);
+}));
+
+// Home dashboard — today's KPIs for the user's scope (admin = all or chosen branch).
+app.get('/api/reports/dashboard', auth, route(async (req, res) => {
+  const { sales, products } = await cols();
+  const today = new Date().toISOString().slice(0, 10);
+  const branchId = req.user.role === 'admin' ? (req.query.branchId ? Number(req.query.branchId) : null) : req.user.branchId;
+  const match = { voided: { $ne: true }, ...(branchId ? { branchId } : {}), ...dateRangeFilter(today, today) };
+  const key = `dash:${branchId || 'all'}:${today}`;
+  const result = await withCache(key, 30, async () => {
+    const [sumAgg, topAgg, prods] = await Promise.all([
+      sales.aggregate([{ $match: match }, { $addFields: { _q: { $sum: '$items.qty' } } }, { $group: { _id: null, transactions: { $sum: 1 }, netSales: { $sum: '$total' }, itemsSold: { $sum: '$_q' } } }]).toArray(),
+      sales.aggregate([{ $match: match }, { $unwind: '$items' }, { $group: { _id: '$items.name', qty: { $sum: '$items.qty' } } }, { $sort: { qty: -1 } }, { $limit: 5 }]).toArray(),
+      products.find(branchId ? { branchId } : {}).toArray()
+    ]);
+    const s = sumAgg[0] || {};
+    const low = prods.filter(p => p.stock <= p.lowStockThreshold);
+    return {
+      date: today, branchId,
+      netSales: round2(s.netSales), transactions: s.transactions || 0, itemsSold: s.itemsSold || 0,
+      lowStockCount: low.length,
+      lowStock: low.sort((a, b) => a.stock - b.stock).slice(0, 8).map(p => ({ name: p.name, stock: p.stock, branchId: p.branchId })),
+      topItems: topAgg.map(t => ({ name: t._id, qty: t.qty }))
+    };
+  });
   send(res, result);
 }));
 
@@ -515,8 +657,7 @@ app.get('*', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'in
 if (require.main === module) {
   const PORT = process.env.PORT || 3000;
   app.listen(PORT, () => {
-    console.log(`\n  🧁  Bakery POS (MongoDB) running at http://localhost:${PORT}`);
-    console.log('  Demo logins: admin/admin123, manager1/manager123, cashier1/cashier123\n');
+    console.log(`\n  🧁  BakeHub running at http://localhost:${PORT}\n`);
   });
 }
 

@@ -25,6 +25,18 @@ const today = () => new Date().toISOString().slice(0, 10);
 const fmtDateTime = (iso) => new Date(iso).toLocaleString('en-PK', { dateStyle: 'medium', timeStyle: 'short' });
 const monthAgo = () => { const d = new Date(); d.setDate(d.getDate() - 30); return d.toISOString().slice(0, 10); };
 
+// Build a CSV from an array of objects and trigger a download.
+function downloadCSV(filename, rows) {
+  if (!rows || !rows.length) return;
+  const cols = Object.keys(rows[0]);
+  const esc = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const csv = [cols.map(esc).join(','), ...rows.map(r => cols.map(c => esc(r[c])).join(','))].join('\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = filename; a.click();
+  URL.revokeObjectURL(url);
+}
+
 const ROLE_LABEL = { admin: 'Administrator', manager: 'Manager', employee: 'Cashier' };
 
 // ---------------- small UI atoms ----------------
@@ -104,7 +116,6 @@ function Login({ onLogin }) {
       API.setToken(token); onLogin(user);
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
-  const quick = (u, p) => { setU(u); setP(p); };
   return <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-amber-100 to-orange-200">
     <Card className="p-8 w-full max-w-sm">
       <div className="text-center mb-6">
@@ -118,11 +129,7 @@ function Login({ onLogin }) {
         {err && <div className="text-red-600 text-sm mb-3">{err}</div>}
         <Btn type="submit" className="w-full" disabled={busy}>{busy ? 'Signing in…' : 'Sign In'}</Btn>
       </form>
-      <div className="mt-6 text-xs text-stone-400 border-t border-stone-100 pt-4">
-        <div className="font-semibold mb-1">Demo accounts (click to fill):</div>
-        {[['admin', 'admin123', 'Admin'], ['manager1', 'manager123', 'Manager · Gulberg'], ['cashier1', 'cashier123', 'Cashier · Gulberg']].map(([u, p, l]) =>
-          <button key={u} onClick={() => quick(u, p)} className="block hover:text-amber-700">• {u} / {p} — {l}</button>)}
-      </div>
+      <p className="mt-6 text-center text-xs text-stone-400">© {new Date().getFullYear()} BakeHub</p>
     </Card>
   </div>;
 }
@@ -137,6 +144,8 @@ function POS({ me, branches, notify }) {
   const [typeFilter, setTypeFilter] = useState('All');
   const [discount, setDiscount] = useState(0);
   const [discountType, setDiscountType] = useState('amount');
+  const [voucherInput, setVoucherInput] = useState('');
+  const [voucher, setVoucher] = useState(null); // { code, discount, description }
   const [taxRate, setTaxRate] = useState(window.__settings.defaultTaxRate);
   const [paymentMethod, setPaymentMethod] = useState('Cash');
   const [amountPaid, setAmountPaid] = useState('');
@@ -166,12 +175,29 @@ function POS({ me, branches, notify }) {
   const removeItem = (id) => setCart(c => c.filter(i => i.productId !== id));
 
   const subtotal = cart.reduce((s, i) => s + i.unitPrice * i.qty, 0);
-  let discAmt = discountType === 'percent' ? subtotal * (Number(discount) || 0) / 100 : (Number(discount) || 0);
+  let discAmt = voucher ? voucher.discount : (discountType === 'percent' ? subtotal * (Number(discount) || 0) / 100 : (Number(discount) || 0));
   discAmt = Math.min(Math.max(discAmt, 0), subtotal);
   const taxable = subtotal - discAmt;
   const tax = taxable * (Number(taxRate) || 0) / 100;
   const total = taxable + tax;
   const change = amountPaid ? Math.max(Number(amountPaid) - total, 0) : 0;
+
+  const applyVoucher = async () => {
+    if (!voucherInput.trim()) return;
+    try {
+      const v = await API.post('/vouchers/validate', { code: voucherInput, branchId, subtotal });
+      setVoucher(v); setDiscount(0); notify(`Voucher ${v.code} applied`);
+    } catch (e) { setVoucher(null); notify(e.message, 'error'); }
+  };
+  const removeVoucher = () => { setVoucher(null); setVoucherInput(''); };
+  // Re-validate the voucher whenever the cart changes so the displayed discount stays correct.
+  useEffect(() => {
+    if (!voucher) return;
+    if (cart.length === 0) { setVoucher(null); return; }
+    API.post('/vouchers/validate', { code: voucher.code, branchId, subtotal })
+      .then(v => setVoucher(v))
+      .catch(e => { setVoucher(null); notify(`Voucher removed: ${e.message}`, 'error'); });
+  }, [subtotal]);
 
   const checkout = async () => {
     if (cart.length === 0) return;
@@ -179,10 +205,11 @@ function POS({ me, branches, notify }) {
     try {
       const sale = await API.post('/sales', {
         branchId, items: cart.map(i => ({ productId: i.productId, qty: i.qty })),
-        discount: Number(discount) || 0, discountType, taxRate: Number(taxRate) || 0,
+        voucherCode: voucher ? voucher.code : undefined,
+        discount: voucher ? 0 : (Number(discount) || 0), discountType, taxRate: Number(taxRate) || 0,
         paymentMethod, amountPaid: amountPaid ? Number(amountPaid) : total
       });
-      setLastSale(sale); setCart([]); setDiscount(0); setAmountPaid('');
+      setLastSale(sale); setCart([]); setDiscount(0); setAmountPaid(''); setVoucher(null); setVoucherInput('');
       loadProducts();
       notify(`Sale complete — ${sale.receiptNo}`);
     } catch (e) { notify(e.message, 'error'); } finally { setBusy(false); }
@@ -245,13 +272,23 @@ function POS({ me, branches, notify }) {
 
       <div className="border-t border-stone-100 pt-3 space-y-2 text-sm">
         <div className="flex justify-between"><span>Subtotal</span><span>{money(subtotal)}</span></div>
-        <div className="flex items-center gap-2">
+        {!voucher && <div className="flex items-center gap-2">
           <span className="flex-1">Discount</span>
           <input type="number" min="0" value={discount} onChange={e => setDiscount(e.target.value)} className="w-20 border border-stone-300 rounded px-2 py-1 text-right" />
           <select value={discountType} onChange={e => setDiscountType(e.target.value)} className="border border-stone-300 rounded px-1 py-1">
             <option value="amount">{SYMBOL}</option><option value="percent">%</option>
           </select>
-        </div>
+        </div>}
+        {/* Voucher code */}
+        {voucher
+          ? <div className="flex items-center justify-between gap-2 bg-emerald-50 rounded px-2 py-1">
+              <div className="text-emerald-700"><span className="font-mono font-semibold">🎟️ {voucher.code}</span>{voucher.description ? <div className="text-[11px] text-emerald-600">{voucher.description}</div> : null}</div>
+              <div className="flex items-center gap-2"><span className="font-semibold text-emerald-700">-{money(discAmt)}</span><button onClick={removeVoucher} className="text-red-400 hover:text-red-600">✕</button></div>
+            </div>
+          : <div className="flex items-center gap-2">
+              <input value={voucherInput} onChange={e => setVoucherInput(e.target.value.toUpperCase())} placeholder="Voucher code" className="flex-1 border border-stone-300 rounded px-2 py-1 font-mono uppercase" />
+              <Btn variant="soft" className="!px-3 !py-1" onClick={applyVoucher} disabled={!voucherInput.trim() || cart.length === 0}>Apply</Btn>
+            </div>}
         <div className="flex items-center gap-2">
           <span className="flex-1">Tax (GST %)</span>
           <input type="number" min="0" value={taxRate} onChange={e => setTaxRate(e.target.value)} className="w-20 border border-stone-300 rounded px-2 py-1 text-right" />
@@ -297,7 +334,7 @@ function buildReceiptPDF(sale) {
   doc.text('--------------------------------', 5, y); y += 4;
   const row = (l, v, bold) => { doc.setFont(undefined, bold ? 'bold' : 'normal'); doc.text(l, 5, y); doc.text(SYMBOL + ' ' + Number(v).toFixed(2), 75, y, { align: 'right' }); y += 4.5; };
   row('Subtotal', sale.subtotal);
-  if (sale.discount) row('Discount', -sale.discount);
+  if (sale.discount) row('Discount' + (sale.voucherCode ? ' (' + sale.voucherCode + ')' : ''), -sale.discount);
   row(`Tax (${sale.taxRate}%)`, sale.tax);
   row('TOTAL', sale.total, true);
   row(sale.paymentMethod + ' paid', sale.amountPaid);
@@ -319,6 +356,7 @@ function ReceiptModal({ sale, onClose }) {
         {sale.branchName && <div className="text-xs">{sale.branchName}</div>}
         {sale.branchAddress && <div className="text-xs text-stone-500">{sale.branchAddress}</div>}
       </div>
+      {sale.voided && <div className="text-center text-red-600 font-bold border border-red-300 rounded my-2 py-1">*** VOIDED ***{sale.voidedBy ? <div className="text-[10px] font-normal">by {sale.voidedBy}</div> : null}</div>}
       <div className="text-xs mt-3">
         <div>Receipt: {sale.receiptNo}</div>
         <div>Date: {fmtDateTime(sale.createdAt)}</div>
@@ -330,7 +368,7 @@ function ReceiptModal({ sale, onClose }) {
       </div>)}
       <div className="border-t border-dashed border-stone-300 my-2"></div>
       <div className="flex justify-between text-xs"><span>Subtotal</span><span>{money(sale.subtotal)}</span></div>
-      {sale.discount > 0 && <div className="flex justify-between text-xs"><span>Discount</span><span>-{money(sale.discount)}</span></div>}
+      {sale.discount > 0 && <div className="flex justify-between text-xs"><span>Discount{sale.voucherCode ? ` (${sale.voucherCode})` : ''}</span><span>-{money(sale.discount)}</span></div>}
       <div className="flex justify-between text-xs"><span>Tax ({sale.taxRate}%)</span><span>{money(sale.tax)}</span></div>
       <div className="flex justify-between font-bold mt-1"><span>TOTAL</span><span>{money(sale.total)}</span></div>
       <div className="flex justify-between text-xs mt-1"><span>{sale.paymentMethod}</span><span>{money(sale.amountPaid)}</span></div>
@@ -362,10 +400,22 @@ function Receipts({ me, branches, notify }) {
   };
   useEffect(() => { load(); }, []);
 
+  const canVoid = me.role === 'admin' || me.role === 'manager';
+
   const openReceipt = (sale) => {
     const b = branches.find(x => x.id === sale.branchId) || {};
     setView({ ...sale, branchName: b.name, branchAddress: b.address });
   };
+  const voidSale = async (s) => {
+    if (!window.confirm(`Void ${s.receiptNo}? This refunds the sale and returns ${s.items.reduce((a, i) => a + i.qty, 0)} item(s) to stock. It will be excluded from all reports.`)) return;
+    try { await API.post('/sales/' + s.id + '/void', {}); load(); notify('Receipt voided & stock restored'); }
+    catch (e) { notify(e.message, 'error'); }
+  };
+  const exportCSV = () => downloadCSV(`receipts-${from}_to_${to}.csv`, sales.map(s => ({
+    Receipt: s.receiptNo, Date: s.createdAt, Branch: branchName(s.branchId), Cashier: s.cashierName,
+    Items: s.items.reduce((a, i) => a + i.qty, 0), Subtotal: s.subtotal, Discount: s.discount, Tax: s.tax,
+    Total: s.total, Payment: s.paymentMethod, Status: s.voided ? 'VOIDED' : 'Completed'
+  })));
 
   return <div>
     <div className="flex gap-2 flex-wrap items-end mb-4">
@@ -375,23 +425,27 @@ function Receipts({ me, branches, notify }) {
         <option value="">All branches</option>{branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
       </select></Field>}
       <Btn onClick={load}>Apply Filter</Btn>
+      <Btn variant="ghost" onClick={exportCSV} disabled={!sales.length}>⬇ CSV</Btn>
     </div>
     <Card className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead className="bg-amber-50 text-stone-500 text-left text-xs uppercase">
-          <tr><th className="p-3">Receipt</th><th className="p-3">Date</th>{isAdmin && <th className="p-3">Branch</th>}<th className="p-3">Cashier</th><th className="p-3">Items</th><th className="p-3 text-right">Total</th><th className="p-3"></th></tr>
+          <tr><th className="p-3">Receipt</th><th className="p-3">Date</th>{isAdmin && <th className="p-3">Branch</th>}<th className="p-3">Cashier</th><th className="p-3">Items</th><th className="p-3 text-right">Total</th><th className="p-3 text-right">Actions</th></tr>
         </thead>
         <tbody>
-          {sales.map(s => <tr key={s.id} className="border-t border-stone-100 hover:bg-amber-50/50">
-            <td className="p-3 font-mono text-xs">{s.receiptNo}</td>
+          {sales.map(s => <tr key={s.id} className={`border-t border-stone-100 hover:bg-amber-50/50 ${s.voided ? 'opacity-60' : ''}`}>
+            <td className="p-3 font-mono text-xs">{s.receiptNo}{s.voided && <span className="ml-2 text-[10px] font-sans font-bold text-red-600 bg-red-50 px-1.5 py-0.5 rounded">VOID</span>}</td>
             <td className="p-3">{fmtDateTime(s.createdAt)}</td>
             {isAdmin && <td className="p-3">{branchName(s.branchId)}</td>}
             <td className="p-3">{s.cashierName}</td>
             <td className="p-3">{s.items.reduce((a, i) => a + i.qty, 0)}</td>
-            <td className="p-3 text-right font-semibold">{money(s.total)}</td>
-            <td className="p-3 text-right"><Btn variant="soft" onClick={() => openReceipt(s)}>View</Btn></td>
+            <td className={`p-3 text-right font-semibold ${s.voided ? 'line-through text-stone-400' : ''}`}>{money(s.total)}</td>
+            <td className="p-3 text-right whitespace-nowrap">
+              <Btn variant="soft" className="mr-1 !px-2 !py-1" onClick={() => openReceipt(s)}>View</Btn>
+              {canVoid && !s.voided && <Btn variant="danger" className="!px-2 !py-1" onClick={() => voidSale(s)}>Void</Btn>}
+            </td>
           </tr>)}
-          {sales.length === 0 && <tr><td colSpan="7" className="p-8 text-center text-stone-400">No receipts in this range.</td></tr>}
+          {sales.length === 0 && <tr><td colSpan={isAdmin ? 7 : 6} className="p-8 text-center text-stone-400">No receipts in this range.</td></tr>}
         </tbody>
       </table>
     </Card>
@@ -799,6 +853,141 @@ function Settings({ notify, onSaved }) {
   </Card>;
 }
 
+// ================= VOUCHERS =================
+function Vouchers({ me, branches, notify }) {
+  const isAdmin = me.role === 'admin';
+  const [list, setList] = useState([]);
+  const [modal, setModal] = useState(null);
+  const load = () => API.get('/vouchers').then(setList).catch(e => notify(e.message, 'error'));
+  useEffect(() => { load(); }, []);
+  const branchName = (id) => id == null ? 'All branches' : (branches.find(b => b.id === id) || {}).name || `Branch ${id}`;
+
+  const save = async (form, id) => {
+    try { if (id) await API.put('/vouchers/' + id, form); else await API.post('/vouchers', form); setModal(null); load(); notify('Saved'); }
+    catch (e) { notify(e.message, 'error'); }
+  };
+  const remove = async (v) => {
+    if (!window.confirm(`Delete voucher ${v.code}?`)) return;
+    try { await API.del('/vouchers/' + v.id); load(); notify('Voucher deleted'); } catch (e) { notify(e.message, 'error'); }
+  };
+  const valueText = (v) => v.type === 'percent' ? `${v.value}% off${v.maxDiscount ? ` (max ${money(v.maxDiscount)})` : ''}` : `${money(v.value)} off`;
+
+  return <div>
+    <div className="flex justify-between items-center mb-4">
+      <p className="text-sm text-stone-500">Discount codes customers can use at checkout.</p>
+      <Btn onClick={() => setModal({})}>+ New Voucher</Btn>
+    </div>
+    <Card className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead className="bg-amber-50 text-stone-400 text-xs uppercase text-left">
+          <tr><th className="p-3">Code</th><th className="p-3">Discount</th><th className="p-3">Min. Spend</th><th className="p-3">Validity</th><th className="p-3">Used</th><th className="p-3">Scope</th><th className="p-3">Status</th><th className="p-3 text-right">Actions</th></tr>
+        </thead>
+        <tbody>
+          {list.map(v => <tr key={v.id} className={`border-t border-stone-100 ${!v.active ? 'opacity-50' : ''}`}>
+            <td className="p-3 font-mono font-semibold">{v.code}</td>
+            <td className="p-3">{valueText(v)}</td>
+            <td className="p-3">{v.minPurchase ? money(v.minPurchase) : '—'}</td>
+            <td className="p-3 text-xs text-stone-500">{v.validFrom || '—'} → {v.validTo || '—'}</td>
+            <td className="p-3">{v.usedCount}{v.usageLimit ? ` / ${v.usageLimit}` : ''}</td>
+            <td className="p-3 text-xs">{branchName(v.branchId)}</td>
+            <td className="p-3">{v.active ? <span className="text-emerald-600">Active</span> : <span className="text-stone-400">Off</span>}</td>
+            <td className="p-3 text-right whitespace-nowrap">
+              <Btn variant="soft" className="mr-1 !px-2 !py-1" onClick={() => setModal(v)}>Edit</Btn>
+              <Btn variant="danger" className="!px-2 !py-1" onClick={() => remove(v)}>Delete</Btn>
+            </td>
+          </tr>)}
+          {list.length === 0 && <tr><td colSpan="8" className="p-8 text-center text-stone-400">No vouchers yet.</td></tr>}
+        </tbody>
+      </table>
+    </Card>
+    {modal && <VoucherModal voucher={modal} isAdmin={isAdmin} branches={branches} onSave={save} onClose={() => setModal(null)} />}
+  </div>;
+}
+
+function VoucherModal({ voucher, isAdmin, branches, onSave, onClose }) {
+  const editing = !!voucher.id;
+  const [f, setF] = useState({
+    code: voucher.code || '', description: voucher.description || '', type: voucher.type || 'percent',
+    value: voucher.value != null ? voucher.value : '', minPurchase: voucher.minPurchase || 0, maxDiscount: voucher.maxDiscount || 0,
+    validFrom: voucher.validFrom || '', validTo: voucher.validTo || '', usageLimit: voucher.usageLimit || 0,
+    branchId: voucher.branchId == null ? '' : voucher.branchId, active: voucher.active !== false
+  });
+  const ch = (k, v) => setF(s => ({ ...s, [k]: v }));
+  const submit = () => {
+    const payload = { ...f, value: Number(f.value), minPurchase: Number(f.minPurchase) || 0, maxDiscount: Number(f.maxDiscount) || 0, usageLimit: Number(f.usageLimit) || 0, validFrom: f.validFrom || null, validTo: f.validTo || null };
+    if (isAdmin) payload.branchId = f.branchId === '' ? null : Number(f.branchId);
+    if (!editing) payload.code = f.code;
+    onSave(payload, voucher.id);
+  };
+  return <Modal title={editing ? `Edit ${voucher.code}` : 'New Voucher'} onClose={onClose} wide>
+    <div className="grid grid-cols-2 gap-3">
+      {!editing && <Field label="Code"><input className={inputCls + ' font-mono uppercase'} value={f.code} onChange={e => ch('code', e.target.value.toUpperCase())} placeholder="EID2026" /></Field>}
+      <Field label="Discount Type"><select className={inputCls} value={f.type} onChange={e => ch('type', e.target.value)}><option value="percent">Percentage %</option><option value="amount">Fixed amount (Rs)</option></select></Field>
+      <Field label={f.type === 'percent' ? 'Percent off' : 'Amount off (Rs)'}><input type="number" className={inputCls} value={f.value} onChange={e => ch('value', e.target.value)} /></Field>
+      {f.type === 'percent' && <Field label="Max discount (Rs, 0 = none)"><input type="number" className={inputCls} value={f.maxDiscount} onChange={e => ch('maxDiscount', e.target.value)} /></Field>}
+      <Field label="Min. spend (Rs, 0 = none)"><input type="number" className={inputCls} value={f.minPurchase} onChange={e => ch('minPurchase', e.target.value)} /></Field>
+      <Field label="Usage limit (0 = unlimited)"><input type="number" className={inputCls} value={f.usageLimit} onChange={e => ch('usageLimit', e.target.value)} /></Field>
+      <Field label="Valid from (optional)"><input type="date" className={inputCls} value={f.validFrom} onChange={e => ch('validFrom', e.target.value)} /></Field>
+      <Field label="Valid to (optional)"><input type="date" className={inputCls} value={f.validTo} onChange={e => ch('validTo', e.target.value)} /></Field>
+      {isAdmin && <Field label="Branch"><select className={inputCls} value={f.branchId} onChange={e => ch('branchId', e.target.value)}><option value="">All branches</option>{branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}</select></Field>}
+    </div>
+    <Field label="Description (shown to staff)"><input className={inputCls} value={f.description} onChange={e => ch('description', e.target.value)} placeholder="10% off your order" /></Field>
+    {editing && <label className="flex items-center gap-2 text-sm mb-3"><input type="checkbox" checked={f.active} onChange={e => ch('active', e.target.checked)} /> Active</label>}
+    <Btn className="w-full" onClick={submit} disabled={!f.value || (!editing && !f.code)}>Save Voucher</Btn>
+  </Modal>;
+}
+
+// ================= DASHBOARD (home) =================
+function Dashboard({ me, branches, notify, onGo }) {
+  const isAdmin = me.role === 'admin';
+  const [branchId, setBranchId] = useState('');
+  const [data, setData] = useState(null);
+  const load = () => {
+    const q = isAdmin && branchId ? '?branchId=' + branchId : '';
+    API.get('/reports/dashboard' + q).then(setData).catch(e => notify(e.message, 'error'));
+  };
+  useEffect(() => { load(); }, [branchId]);
+  if (!data) return <div className="text-stone-400">Loading…</div>;
+  const branchName = (id) => (branches.find(b => b.id === id) || {}).name || '';
+
+  return <div>
+    <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
+      <div>
+        <div className="text-xl font-bold text-stone-700">Welcome, {me.name.split(' ')[0]} 👋</div>
+        <div className="text-sm text-stone-400">Today · {new Date().toLocaleDateString('en-PK', { dateStyle: 'full' })}</div>
+      </div>
+      {isAdmin && <select className={inputCls + ' max-w-xs'} value={branchId} onChange={e => setBranchId(e.target.value)}>
+        <option value="">All branches</option>{branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+      </select>}
+    </div>
+
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+      <Stat label="Today's Sales" value={money(data.netSales)} color="text-emerald-600" />
+      <Stat label="Transactions" value={data.transactions} />
+      <Stat label="Items Sold" value={data.itemsSold} />
+      <Stat label="Low Stock Items" value={data.lowStockCount} color={data.lowStockCount ? 'text-red-500' : 'text-stone-800'} />
+    </div>
+
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <Card className="p-4">
+        <div className="flex items-center justify-between mb-2"><h3 className="font-bold text-sm">Today's Top Sellers</h3><Btn variant="soft" className="!px-2 !py-1" onClick={() => onGo('pos')}>New Sale</Btn></div>
+        {data.topItems.length === 0 ? <div className="text-stone-400 text-sm py-6 text-center">No sales yet today.</div> :
+          data.topItems.map((t, i) => <div key={t.name} className="flex justify-between text-sm py-1 border-t border-stone-100 first:border-0">
+            <span><span className="text-stone-400 mr-2">{i + 1}.</span>{t.name}</span><span className="font-semibold">{t.qty} sold</span>
+          </div>)}
+      </Card>
+      <Card className="p-4">
+        <div className="flex items-center justify-between mb-2"><h3 className="font-bold text-sm">Low Stock Alerts</h3>{(me.role !== 'employee') && <Btn variant="soft" className="!px-2 !py-1" onClick={() => onGo('products')}>Restock</Btn>}</div>
+        {data.lowStock.length === 0 ? <div className="text-emerald-600 text-sm py-6 text-center">Everything is well stocked ✓</div> :
+          data.lowStock.map(l => <div key={l.name + l.branchId} className="flex justify-between text-sm py-1 border-t border-stone-100 first:border-0">
+            <span>{l.name}{isAdmin && !branchId ? <span className="text-stone-400"> · {branchName(l.branchId)}</span> : ''}</span>
+            <span className="font-semibold text-red-500">{l.stock} left</span>
+          </div>)}
+      </Card>
+    </div>
+  </div>;
+}
+
 // ================= STOCK OVERVIEW (all branches combined) =================
 function StockOverview({ notify }) {
   const [data, setData] = useState(null);
@@ -826,6 +1015,12 @@ function StockOverview({ notify }) {
       <input className={inputCls + ' max-w-xs'} placeholder="Search items…" value={search} onChange={e => setSearch(e.target.value)} />
       <label className="flex items-center gap-2 text-sm text-stone-600"><input type="checkbox" checked={lowOnly} onChange={e => setLowOnly(e.target.checked)} /> Low stock only</label>
       <div className="flex-1"></div>
+      <Btn variant="ghost" onClick={() => downloadCSV('stock-overview.csv', rows.map(i => {
+        const row = { Item: i.name, Category: i.category };
+        data.branches.forEach(b => { row[b.name] = i.perBranch[b.id] != null ? i.perBranch[b.id] : 0; });
+        row['Total Stock'] = i.totalStock; row['Value'] = i.totalValue;
+        return row;
+      }))}>⬇ CSV</Btn>
       <Btn variant="ghost" onClick={load}>Refresh</Btn>
     </div>
 
@@ -863,8 +1058,29 @@ function StockOverview({ notify }) {
   </div>;
 }
 
+// ================= CHANGE PASSWORD =================
+function ChangePasswordModal({ notify, onClose }) {
+  const [cur, setCur] = useState('');
+  const [nw, setNw] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    if (nw !== confirm) return notify('New passwords do not match', 'error');
+    setBusy(true);
+    try { await API.put('/me/password', { currentPassword: cur, newPassword: nw }); notify('Password changed'); onClose(); }
+    catch (e) { notify(e.message, 'error'); } finally { setBusy(false); }
+  };
+  return <Modal title="Change My Password" onClose={onClose}>
+    <Field label="Current Password"><input type="password" className={inputCls} value={cur} onChange={e => setCur(e.target.value)} /></Field>
+    <Field label="New Password (min 6 chars)"><input type="password" className={inputCls} value={nw} onChange={e => setNw(e.target.value)} /></Field>
+    <Field label="Confirm New Password"><input type="password" className={inputCls} value={confirm} onChange={e => setConfirm(e.target.value)} /></Field>
+    <Btn className="w-full" onClick={submit} disabled={busy || !cur || !nw}>{busy ? 'Saving…' : 'Update Password'}</Btn>
+  </Modal>;
+}
+
 // ================= APP SHELL =================
 const NAV = {
+  dashboard: { label: 'Dashboard', icon: '🏠', roles: ['admin', 'manager', 'employee'] },
   pos: { label: 'Sell', icon: '🛒', roles: ['admin', 'manager', 'employee'] },
   receipts: { label: 'Receipts', icon: '🧾', roles: ['admin', 'manager', 'employee'] },
   sales: { label: 'Sales Report', icon: '📈', roles: ['admin', 'manager', 'employee'] },
@@ -872,6 +1088,7 @@ const NAV = {
   stockoverview: { label: 'Stock Overview', icon: '🏬', roles: ['admin'] },
   zreport: { label: 'Z-Report', icon: '🧮', roles: ['admin', 'manager'] },
   products: { label: 'Products & Stock', icon: '🍞', roles: ['admin', 'manager'] },
+  vouchers: { label: 'Vouchers', icon: '🎟️', roles: ['admin', 'manager'] },
   users: { label: 'Users', icon: '👥', roles: ['admin', 'manager'] },
   branches: { label: 'Branches', icon: '🏪', roles: ['admin'] },
   settings: { label: 'Settings', icon: '⚙️', roles: ['admin'] },
@@ -881,10 +1098,11 @@ function App() {
   const [me, setMe] = useState(null);
   const [branch, setBranch] = useState(null);
   const [branches, setBranches] = useState([]);
-  const [tab, setTab] = useState('pos');
+  const [tab, setTab] = useState('dashboard');
   const [toast, setToast] = useState(null);
   const [loading, setLoading] = useState(true);
   const [navOpen, setNavOpen] = useState(false);
+  const [pwOpen, setPwOpen] = useState(false);
   const notify = (msg, type) => setToast({ msg, type });
   const go = (key) => { setTab(key); setNavOpen(false); };
 
@@ -902,7 +1120,7 @@ function App() {
   }, []);
 
   const onLogin = async (user) => { setLoading(true); await boot(user); setLoading(false); };
-  const logout = () => { API.setToken(null); setMe(null); setTab('pos'); };
+  const logout = () => { API.setToken(null); setMe(null); setTab('dashboard'); };
 
   if (loading) return <div className="min-h-screen flex items-center justify-center text-stone-400">Loading…</div>;
   if (!me) return <Login onLogin={onLogin} />;
@@ -938,12 +1156,16 @@ function App() {
       </nav>
       <div className="p-3 border-t border-stone-100">
         <div className="text-sm font-medium">{me.name}</div>
-        <button onClick={logout} className="text-xs text-red-500 hover:underline mt-1">Sign out</button>
+        <div className="flex gap-3 mt-1">
+          <button onClick={() => { setPwOpen(true); setNavOpen(false); }} className="text-xs text-stone-500 hover:underline">Change password</button>
+          <button onClick={logout} className="text-xs text-red-500 hover:underline">Sign out</button>
+        </div>
       </div>
     </aside>
 
     <main className="lg:ml-60 pt-14 lg:pt-0 p-4 lg:p-6">
       <h1 className="hidden lg:block text-2xl font-bold mb-4 text-stone-700">{NAV[tab].icon} {NAV[tab].label}</h1>
+      {tab === 'dashboard' && <Dashboard {...common} onGo={go} />}
       {tab === 'pos' && <POS {...common} />}
       {tab === 'receipts' && <Receipts {...common} />}
       {tab === 'sales' && <SalesReport {...common} />}
@@ -951,11 +1173,13 @@ function App() {
       {tab === 'stockoverview' && <StockOverview {...common} />}
       {tab === 'zreport' && <ZReport {...common} />}
       {tab === 'products' && <Products {...common} />}
+      {tab === 'vouchers' && <Vouchers {...common} />}
       {tab === 'users' && <Users {...common} />}
       {tab === 'branches' && <Branches notify={notify} />}
       {tab === 'settings' && <Settings notify={notify} onSaved={() => setTab('settings')} />}
     </main>
 
+    {pwOpen && <ChangePasswordModal notify={notify} onClose={() => setPwOpen(false)} />}
     {toast && <Toast msg={toast.msg} type={toast.type} onClose={() => setToast(null)} />}
   </div>;
 }

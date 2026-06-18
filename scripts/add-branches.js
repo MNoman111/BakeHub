@@ -1,4 +1,4 @@
-// Top up an EXISTING database to the full set of demo branches.
+// Top up an EXISTING database to the full set of configured branches.
 // Safe to run repeatedly — existing branches/users/products are left untouched;
 // only missing ones are created.
 //

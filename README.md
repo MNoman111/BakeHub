@@ -56,7 +56,7 @@ git push -u origin main
 
 4. Click **Deploy**. When it finishes, open the URL.
 
-On the first request the app automatically seeds two branches, the demo users and a starter product list. **Log in as `admin` / `admin123` and change the passwords right away** (Users tab).
+On the first request the app initializes the database (branches, staff accounts and a starter product list). **Log in as `admin` / `admin123` and change the passwords right away** (Users tab, or the "Change password" link in the sidebar).
 
 > Prefer the Vercel CLI? Run `npm i -g vercel`, then `vercel` and `vercel env add` for the three variables above.
 
@@ -73,13 +73,13 @@ npm run dev                     # starts http://localhost:3000
 
 `npm run dev` loads `api/index.js` directly and serves the same app you get on Vercel. (For local dev the env vars are read from your shell; export them or use a tool like `dotenv`/`direnv`, or just paste them before the command: `MONGODB_URI="..." JWT_SECRET="..." npm run dev`.)
 
-Optional: `npm run seed` connects and confirms the demo data exists.
+Optional: `npm run seed` connects and confirms the database is initialized.
 
 ---
 
-## Demo logins
+## Default accounts
 
-The app seeds **12 branches**. Each branch has one manager and one cashier, numbered to match the branch:
+The app starts with **12 branches**, each with one manager and one cashier. **Change these passwords after your first login.**
 
 | Username | Password | Role | Branch |
 |---|---|---|---|
@@ -87,7 +87,7 @@ The app seeds **12 branches**. Each branch has one manager and one cashier, numb
 | `manager1` … `manager12` | `manager123` | Manager | Branch 1 … 12 |
 | `cashier1` … `cashier12` | `cashier123` | Cashier | Branch 1 … 12 |
 
-Branches: 1 Gulberg, 2 DHA, 3 Johar Town, 4 Model Town, 5 Bahria Town, 6 Faisal Town, 7 Iqbal Town, 8 Garden Town, 9 Cantt, 10 Wapda Town, 11 Valencia Town, 12 Township. So `manager3` runs Johar Town, `cashier9` works at Cantt, and so on.
+Branches: 1 Gulberg, 2 DHA, 3 Johar Town, 4 Model Town, 5 Bahria Town, 6 Faisal Town, 7 Iqbal Town, 8 Garden Town, 9 Cantt, 10 Wapda Town, 11 Valencia Town, 12 Township. So `manager3` runs Johar Town, `cashier9` works at Cantt, and so on. You can rename branches, add/remove staff, and edit the product list at any time from inside the app.
 
 ### Already deployed with fewer branches?
 
@@ -109,7 +109,14 @@ MONGODB_URI="your-atlas-connection-string" npm run add-branches
 
 ## Features
 
-Point of Sale with live cart, per-sale/percentage discounts, configurable GST, multiple payment methods and change; on-screen, printable and **PDF** receipts; **sales reports** (net/gross, discounts, tax, trend line, payment split, branch comparison, best-sellers); **inventory reports** (stock levels, value, movement ledger, **low-stock alerts**); **Z-Report** daily cash close; full **multi-branch** scoping. Stock auto-decrements on every sale and overselling is blocked.
+- **Dashboard** home screen: today's sales, transactions, items sold, low-stock alerts and top sellers (per branch, or all branches for admin), with quick links to sell or restock.
+- **Point of Sale** with live cart, item-type filter, per-sale/percentage discounts, configurable GST, multiple payment methods (Cash / Card / Mobile Wallet) and change.
+- **Receipts**: on-screen, printable and **PDF**; full history with date filter, **CSV export**, and **void/refund** (restores stock and removes the sale from all reports — admin & manager only).
+- **Reports**: sales (net/gross, discounts, tax, trend line, payment split, branch comparison, best-sellers); inventory (stock levels, value, movement ledger, low-stock alerts); combined **Stock Overview** across all branches with CSV export; **Z-Report** daily cash close.
+- **Vouchers / discount codes**: create percentage or fixed-amount codes with optional minimum spend, max-discount cap, validity dates, usage limit and per-branch scope. Cashiers apply a code at checkout; it's validated server-side, applied to the sale and its usage count tracked. Two ready-to-use codes ship by default (`WELCOME10`, `FLAT200`).
+- **Product management** with add / edit / **delete** (delete is blocked once an item has sales — deactivate instead).
+- **Security**: every user can change their own password; voided sales are fully audited (who/when).
+- Full **multi-branch** scoping throughout. Stock auto-decrements on every sale and overselling is blocked.
 
 ---
 
@@ -146,5 +153,5 @@ Every report response includes an `X-Cache: HIT|MISS` header so you can confirm 
 
 ## Notes
 
-- `smoketest.js`, `harness.js` and `fakemongo.js` are development/test files only — they are not used at runtime and are safe to delete. (The full API was verified with the smoke-test suite: login, sale math, stock decrement, low-stock flags, role scoping, single-admin rule.)
+- An automated API test suite is included (`smoketest.js`); it isn't part of the running app and can be removed if you don't need it.
 - For production, set a strong `JWT_SECRET` and restrict Atlas network access if you can use Vercel's static egress IPs.

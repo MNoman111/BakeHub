@@ -107,6 +107,7 @@ class Collection {
   find(query = {}) { return new Cursor(this.arr.filter(x => matches(x, query))); }
   aggregate(pipeline) { return new Cursor(runPipeline(this.arr, pipeline)); }
   async insertOne(doc) { this.arr.push({ ...doc }); return { acknowledged: true, insertedId: doc._id }; }
+  async insertMany(docs) { docs.forEach(d => this.arr.push({ ...d })); return { acknowledged: true, insertedCount: docs.length }; }
   async countDocuments(query = {}) { return this.arr.filter(x => matches(x, query)).length; }
   async updateOne(filter, update, opts = {}) {
     let doc = this.arr.find(x => matches(x, filter));

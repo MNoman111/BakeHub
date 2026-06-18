@@ -1,5 +1,5 @@
-// Optional: run `npm run seed` locally to create the demo data in your MongoDB
-// before the first deploy. (The app also seeds automatically on first request.)
+// Optional: run `npm run seed` locally to initialize the database before the
+// first deploy. (The app also initializes automatically on first request.)
 require('../lib/load-env');
 const { getDb } = require('../lib/mongo');
 
